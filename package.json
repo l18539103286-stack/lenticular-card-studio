@@ -1,0 +1,23 @@
+{
+  "name": "lenticular-card-studio",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Web app that turns user-uploaded images into lenticular (3D/animated/flip) cards with gyroscope preview and print-ready export.",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview --host",
+    "type-check": "tsc -b --noEmit",
+    "test": "vitest run"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.5",
+    "typescript": "^5.7.3",
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8"
+  },
+  "dependencies": {
+    "jszip": "^3.10.1"
+  }
+}

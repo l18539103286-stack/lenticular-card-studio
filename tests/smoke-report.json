@@ -1,0 +1,29 @@
+{
+  "url": "http://127.0.0.1:4173",
+  "errors": [],
+  "consoleErrors": [],
+  "checks": {
+    "title": "Lenticular Card Studio",
+    "hasUpload": 1,
+    "hasCanvas": 1,
+    "hasLpi": 1,
+    "hasDpi": 1,
+    "hasGyroBtn": 1,
+    "hasDownloadBtn": 1,
+    "downloadDisabled": true,
+    "canvasWidth": 300,
+    "canvasHeight": 150
+  },
+  "afterUpload": {
+    "thumbCount": 2,
+    "downloadEnabled": true,
+    "tiltReadout": "Tilt: 0°",
+    "viewReadout": "View: 1 / 2"
+  },
+  "afterDrag": {
+    "tiltReadout": "Tilt: 24°",
+    "viewReadout": "View: 2 / 2",
+    "modeReadout": "Mode: pointer (drag or move mouse)"
+  },
+  "pass": true
+}

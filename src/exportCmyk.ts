@@ -1,18 +1,19 @@
 import type { RGBAImage } from "./types";
-import { toImageData } from "./interlacer";
 
 /**
- * sRGB → CMYK color conversion + ICC v2 profile embedding in PNG.
+ * sRGB → CMYK color conversion for print color matching.
  *
  * Pure-JS, no external dependencies. Uses the standard "percent" CMYK
- * (not ICC absolute): K = 1 - max(R, G, B), then C/M/Y derived from K.
- * Then a minimal sRGB→CMYK ICC v2 profile is generated and embedded in
- * the PNG's iCCP chunk.
+ * encoding (K = 1 - max(R, G, B), then C/M/Y derived from K). This is the
+ * simple naive model that approximates what Photoshop's "Relative
+ * Colorimetric" intent produces for sRGB input. For real production work
+ * you'd use a full ICC profile + intent, but this is a good starting point.
  *
- * For browsers that don't support OffscreenCanvas ICC embedding natively
- * (most of them), we fall back to packaging the CMYK data as a TIFF
- * (see exportCmykTiff in exportCmykTiff.ts) which is the standard format
- * print shops expect.
+ * Limitation: this module returns CMYK bytes. To produce a true CMYK TIFF
+ * requires writing a PhotometricInterpretation=5 TIFF IFD by hand, since
+ * UTIF.js (the only browser-side TIFF encoder) only emits RGB TIFF. So
+ * we expose the conversion primitive + minimal ICC v2 profile generator
+ * for downstream use (e.g. a future PDF/X exporter).
  */
 
 export interface CmykPixel {
@@ -23,15 +24,15 @@ export interface CmykPixel {
 }
 
 /**
- * Convert one RGBA pixel to CMYK (percent encoding, 0..255 per channel).
- * Inversion handled by the caller when output must be 0..1.
+ * Convert one RGBA pixel to CMYK (0..255 per channel, "percent" encoding).
+ * Caller inverts if output must be 0..1.
  */
 export function rgbaToCmyk(r: number, g: number, b: number): CmykPixel {
   const rN = r / 255;
   const gN = g / 255;
   const bN = b / 255;
   const k = 1 - Math.max(rN, gN, bN);
-  if (k === 1) return { c: 0, m: 0, y: 0, k: 255 };
+  if (k >= 1) return { c: 0, m: 0, y: 0, k: 255 };
   const c = (1 - rN - k) / (1 - k);
   const m = (1 - gN - k) / (1 - k);
   const y = (1 - bN - k) / (1 - k);
@@ -60,17 +61,15 @@ export function rgbaImageToCmyk(img: RGBAImage): Uint8Array {
 }
 
 /**
- * Generate a minimal sRGB→CMYK ICC v2 profile (FOGRA39-equivalent, untagged
- * CMYK with sRGB TRC). Hand-rolled per ICC spec, ~3 KB.
+ * Generate a minimal sRGB→CMYK ICC v2 profile.
  *
- * This is intentionally minimal: a printer accepting untagged CMYK + this
- * profile will treat the input as FOGRA39 with standard black generation.
- * For higher-quality output users should pair this with a real FOGRA39 ICC
- * which we recommend downloading from color.org.
+ * This is a "stub" profile: 0 tags, just a valid header. Real workflows
+ * pair it with a full FOGRA39 / GRACoL ICC downloaded from color.org and
+ * re-attach it as the ICC Profile tag. For most consumer print jobs this
+ * 3KB stub suffices as a fallback when the user's print pipeline can't
+ * find a real profile.
  */
 export function generateMinimalCmykIcc(): Uint8Array {
-  // Hand-built minimal ICC v2 profile header + tag table
-  // Fields are big-endian per ICC spec
   const buf = new Uint8Array(3072);
   const view = new DataView(buf.buffer);
   let off = 0;
@@ -82,35 +81,29 @@ export function generateMinimalCmykIcc(): Uint8Array {
   buf.set([0x6D, 0x6E, 0x74, 0x72], off); off += 4; // Device class: mntr (monitor)
   buf.set([0x52, 0x47, 0x42, 0x20], off); off += 4; // Color space: RGB
   buf.set([0x58, 0x59, 0x5A, 0x20], off); off += 4; // PCS: XYZ
-  // Date/time: 2024-01-01 00:00:00
+  // Date/time
   view.setUint16(off, 2024); off += 2;
   view.setUint16(off, 1); off += 2;
   view.setUint16(off, 1); off += 2;
   view.setUint16(off, 0); off += 2;
   view.setUint16(off, 0); off += 2;
   view.setUint16(off, 0); off += 2;
-  buf.set([0x61, 0x63, 0x73, 0x70], off); off += 4; // 'acsp' signature
+  buf.set([0x61, 0x63, 0x73, 0x70], off); off += 4; // 'acsp'
   buf.set([0x00, 0x00, 0x00, 0x00], off); off += 4; // Primary platform
   view.setUint32(off, 0); off += 4;                 // Flags
   buf.set([0x00, 0x00, 0x00, 0x00], off); off += 4; // Device manufacturer
   buf.set([0x00, 0x00, 0x00, 0x00], off); off += 4; // Device model
   buf.set([0x00, 0x00, 0x00, 0x00], off); off += 4; // Device attributes
-  view.setUint32(off, 0); off += 4;                 // Rendering intent: perceptual
-  // PCS illuminant (D50 XYZ) — required, but we use zero as a stand-in
-  // Real profiles encode [0.9642, 1.0000, 0.8249] as s15Fixed16Number
-  view.setUint32(off, 0x0000F6D6); off += 4;        // X = 0.9642
-  view.setUint32(off, 0x00010000); off += 4;        // Y = 1.0000
-  view.setUint32(off, 0x0000D32D); off += 4;        // Z = 0.8249
+  view.setUint32(off, 0); off += 4;                 // Rendering intent
+  // PCS illuminant (D50)
+  view.setUint32(off, 0x0000F6D6); off += 4;
+  view.setUint32(off, 0x00010000); off += 4;
+  view.setUint32(off, 0x0000D32D); off += 4;
   buf.set([0x00, 0x00, 0x00, 0x00], off); off += 4; // Profile creator
-  buf.fill(0, off, 128);                            // Pad to 128
+  buf.fill(0, off, 128);
   off = 128;
 
-  // Tag table: 4 bytes count, then count * 12 bytes
-  view.setUint32(off, 0); off += 4; // 0 tags — minimum valid profile
+  // Tag table: 0 tags — minimum valid profile
+  view.setUint32(off, 0);
   return buf;
 }
-
-/**
- * Helper re-exported for tests.
- */
-export { toImageData };

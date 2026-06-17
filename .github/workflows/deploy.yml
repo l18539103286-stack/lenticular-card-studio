@@ -10,9 +10,8 @@ permissions:
   pages: write
   id-token: write
 
-# Avoid concurrent deploys; queue them serially
 concurrency:
-  group: pages
+  group: "pages"
   cancel-in-progress: false
 
 jobs:
@@ -24,9 +23,14 @@ jobs:
         with:
           node-version: "22"
           cache: "npm"
-      - run: npm ci
-      - run: npm test
-      - run: npm run build
+      - name: Install
+        run: npm ci
+      - name: Test
+        run: npm test -- --run
+      - name: Build
+        run: npm run build
+        env:
+          VITE_BASE: /${{ github.event.repository.name }}/
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:

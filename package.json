@@ -13,6 +13,7 @@
   },
   "devDependencies": {
     "@types/node": "^22.10.5",
+    "@types/pako": "^2.0.4",
     "@types/utif": "^3.0.5",
     "@webgpu/types": "^0.1.70",
     "playwright": "^1.61.0",
@@ -22,6 +23,8 @@
   },
   "dependencies": {
     "jszip": "^3.10.1",
-    "utif": "^3.1.0"
+    "pako": "^2.1.0",
+    "utif": "^3.1.0",
+    "utif2": "^4.1.0"
   }
 }

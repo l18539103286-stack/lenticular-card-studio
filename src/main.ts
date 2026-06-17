@@ -93,6 +93,7 @@ app.innerHTML = `
       <div class="actions">
         <button id="enable-gyro" class="primary">Enable gyroscope</button>
         <button id="dl-png" class="primary" disabled>Download print PNG</button>
+        <button id="dl-tiff" class="secondary" disabled>Download TIFF</button>
         <button id="dl-zip" class="secondary" disabled>Download frames ZIP</button>
       </div>
       <p class="warn" id="warn"></p>
@@ -118,6 +119,7 @@ const tiltReadout = document.getElementById("tilt-readout")!;
 const viewReadout = document.getElementById("view-readout")!;
 const modeReadout = document.getElementById("mode-readout")!;
 const dlPngBtn = document.getElementById("dl-png") as HTMLButtonElement;
+const dlTiffBtn = document.getElementById("dl-tiff") as HTMLButtonElement;
 const dlZipBtn = document.getElementById("dl-zip") as HTMLButtonElement;
 const enableGyroBtn = document.getElementById("enable-gyro") as HTMLButtonElement;
 const warnEl = document.getElementById("warn")!;
@@ -176,6 +178,21 @@ dlPngBtn.addEventListener("click", async () => {
   } finally {
     dlPngBtn.disabled = false;
     dlPngBtn.textContent = "Download print PNG";
+  }
+});
+
+dlTiffBtn.addEventListener("click", async () => {
+  if (!interlaced) return;
+  dlTiffBtn.disabled = true;
+  dlTiffBtn.textContent = "Encoding…";
+  try {
+    const { downloadTiff } = await import("./exportTiff");
+    await downloadTiff(interlaced, `lenticular-${config.lpi}lpi-${Date.now()}.tiff`);
+  } catch (err) {
+    warnEl.textContent = `TIFF export failed: ${(err as Error).message}`;
+  } finally {
+    dlTiffBtn.disabled = false;
+    dlTiffBtn.textContent = "Download TIFF";
   }
 });
 
@@ -240,6 +257,7 @@ async function handleFiles(files: File[]) {
     drawCurrentView2d();
     viewReadout.textContent = `View: 1 / ${sources.length}`;
     dlPngBtn.disabled = false;
+    dlTiffBtn.disabled = false;
     dlZipBtn.disabled = false;
     warnEl.textContent = "";
 

@@ -103,6 +103,27 @@ const afterDrag = {
   modeReadout: await page.locator("#mode-readout").textContent(),
 };
 
+// Verify TIFF download button exists and is enabled
+const tiffBtn = page.locator("#dl-tiff");
+const tiffEnabled = !(await tiffBtn.isDisabled());
+const tiffText = await tiffBtn.textContent();
+
+// Actually trigger the TIFF download and verify a file comes back
+let tiffDownload = { received: false, size: 0 };
+if (tiffEnabled) {
+  const [download] = await Promise.all([
+    page.waitForEvent("download", { timeout: 10000 }).catch(() => null),
+    tiffBtn.click(),
+  ]);
+  if (download) {
+    const path = await download.path();
+    if (path) {
+      const fs = await import("node:fs");
+      tiffDownload = { received: true, size: fs.statSync(path).size };
+    }
+  }
+}
+
 // Take a screenshot for visual verification
 await page.screenshot({ path: "tests/screenshot-loaded.png", fullPage: true });
 
@@ -115,6 +136,8 @@ const report = {
   checks,
   afterUpload: afterChecks,
   afterDrag,
+  tiffBtn: { enabled: tiffEnabled, text: tiffText },
+  tiffDownload,
   pass:
     errors.length === 0 &&
     consoleErrors.length === 0 &&
@@ -126,7 +149,13 @@ const report = {
     /^View: 1 \/ \d+$/.test(afterChecks.viewReadout) &&
     // after dragging across the canvas, view should advance to a higher index
     afterDrag.viewReadout !== afterChecks.viewReadout &&
-    afterDrag.viewReadout.includes("/"),
+    afterDrag.viewReadout.includes("/") &&
+    // TIFF download button must be enabled after upload
+    tiffEnabled === true &&
+    /tiff/i.test(tiffText) &&
+    // TIFF download must actually deliver a file > 0 bytes
+    tiffDownload.received === true &&
+    tiffDownload.size > 0,
 };
 writeFileSync("tests/smoke-report.json", JSON.stringify(report, null, 2));
 

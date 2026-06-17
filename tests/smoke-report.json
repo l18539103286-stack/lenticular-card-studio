@@ -25,5 +25,13 @@
     "viewReadout": "View: 2 / 2",
     "modeReadout": "Mode: pointer (drag or move mouse)"
   },
+  "tiffBtn": {
+    "enabled": true,
+    "text": "Download TIFF"
+  },
+  "tiffDownload": {
+    "received": true,
+    "size": 41000
+  },
   "pass": true
 }

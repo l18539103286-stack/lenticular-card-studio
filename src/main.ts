@@ -88,6 +88,7 @@ app.innerHTML = `
         <button id="enable-gyro" class="primary">Enable gyroscope</button>
         <button id="dl-png" class="primary" disabled>Download print PNG</button>
         <button id="dl-tiff" class="secondary" disabled>Download TIFF</button>
+        <button id="dl-cmyk" class="secondary" disabled>Download CMYK TIFF</button>
         <button id="dl-zip" class="secondary" disabled>Download frames ZIP</button>
       </div>
       <p class="warn" id="warn"></p>
@@ -116,6 +117,7 @@ const viewReadout = document.getElementById("view-readout")!;
 const modeReadout = document.getElementById("mode-readout")!;
 const dlPngBtn = document.getElementById("dl-png") as HTMLButtonElement;
 const dlTiffBtn = document.getElementById("dl-tiff") as HTMLButtonElement;
+const dlCmykBtn = document.getElementById("dl-cmyk") as HTMLButtonElement;
 const dlZipBtn = document.getElementById("dl-zip") as HTMLButtonElement;
 const enableGyroBtn = document.getElementById("enable-gyro") as HTMLButtonElement;
 const warnEl = document.getElementById("warn")!;
@@ -200,6 +202,21 @@ dlTiffBtn.addEventListener("click", async () => {
   } finally {
     dlTiffBtn.disabled = false;
     dlTiffBtn.textContent = "Download TIFF";
+  }
+});
+
+dlCmykBtn.addEventListener("click", async () => {
+  if (!interlaced) return;
+  dlCmykBtn.disabled = true;
+  dlCmykBtn.textContent = "Encoding…";
+  try {
+    const { downloadCmykTiff } = await import("./exportCmykTiff");
+    await downloadCmykTiff(interlaced, `lenticular-cmyk-${config.lpi}lpi-${Date.now()}.tiff`);
+  } catch (err) {
+    warnEl.textContent = `CMYK TIFF export failed: ${(err as Error).message}`;
+  } finally {
+    dlCmykBtn.disabled = false;
+    dlCmykBtn.textContent = "Download CMYK TIFF";
   }
 });
 
@@ -297,6 +314,7 @@ async function finalizeUpload(): Promise<void> {
   viewReadout.textContent = `View: 1 / ${sources.length}`;
   dlPngBtn.disabled = false;
   dlTiffBtn.disabled = false;
+  dlCmykBtn.disabled = false;
   dlZipBtn.disabled = false;
   if (effectMode !== "3d") warnEl.textContent = "";
 

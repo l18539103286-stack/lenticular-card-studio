@@ -16,20 +16,10 @@ let currentView = 0;
 const config: LenticularConfig = { ...DEFAULT_CONFIG };
 let effectMode: EffectMode = "flip";
 const tilt = createTiltSource({ maxTiltDeg: 30 });
-
-/** Lightweight renderer abstraction: WebGPU when available, otherwise a no-op
- *  stub that lets the Canvas 2D path handle drawing inside the tilt callback. */
-interface Renderer {
-  setTilt(t: number): void;
-  setLpi(lpi: number): void;
-  setSources(sources: RGBAImage[]): Promise<void>;
-  dispose(): void;
-  readonly isGPU: boolean;
-}
-let renderer: Renderer | null = null;
+let renderer: ReturnType<typeof createBarrierRenderer> extends Promise<infer T> ? T : never = null as never;
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Canvas (the main "live preview" surface)
+// Canvas
 // ─────────────────────────────────────────────────────────────────────────────
 const canvas = document.createElement("canvas");
 canvas.id = "preview";
@@ -50,7 +40,7 @@ app.innerHTML = `
     <div class="modes">
       <button data-mode="flip" class="mode-btn active">Flip (2)</button>
       <button data-mode="anim" class="mode-btn">Animated (N)</button>
-      <button data-mode="3d" class="mode-btn">3D (Phase 2)</button>
+      <button data-mode="3d" class="mode-btn">3D (1 img → 8 views)</button>
     </div>
   </header>
 
@@ -79,6 +69,10 @@ app.innerHTML = `
           <option value="h" selected>Horizontal slats</option>
           <option value="v">Vertical slats</option>
         </select>
+      </label>
+      <label class="row" id="parallax-row" style="display: none">
+        <span>3D parallax</span>
+        <input id="parallax" type="range" min="0.01" max="0.15" step="0.01" value="0.04">
       </label>
     </section>
 
@@ -115,6 +109,8 @@ const thumbs = document.getElementById("thumbs")!;
 const lpiEl = document.getElementById("lpi") as HTMLInputElement;
 const dpiEl = document.getElementById("dpi") as HTMLInputElement;
 const orientEl = document.getElementById("orient") as HTMLSelectElement;
+const parallaxRow = document.getElementById("parallax-row")!;
+const parallaxEl = document.getElementById("parallax") as HTMLInputElement;
 const tiltReadout = document.getElementById("tilt-readout")!;
 const viewReadout = document.getElementById("view-readout")!;
 const modeReadout = document.getElementById("mode-readout")!;
@@ -144,18 +140,29 @@ fileInput.addEventListener("change", () => {
     config.dpi = clamp(parseInt(dpiEl.value, 10) || 600, 150, 2400);
     config.horizontal = orientEl.value === "h";
     config.numViews = Math.max(2, sources.length || 2);
-    renderer?.setLpi(config.lpi);
+    if (renderer) renderer.setLpi(config.lpi);
     if (sources.length >= 2) recomputeInterlaced();
   }),
 );
+
+parallaxEl.addEventListener("input", () => {
+  // Re-synthesize 3D views when parallax changes
+  if (effectMode === "3d" && sources.length > 0) {
+    const lastUploaded = (handleFiles as unknown as { _lastUploaded?: RGBAImage[] })._lastUploaded;
+    if (lastUploaded) {
+      void handleFiles3DResynth(lastUploaded);
+    }
+  }
+});
 
 document.querySelectorAll<HTMLButtonElement>(".mode-btn").forEach((btn) => {
   btn.addEventListener("click", () => {
     document.querySelectorAll(".mode-btn").forEach((b) => b.classList.remove("active"));
     btn.classList.add("active");
     effectMode = btn.dataset.mode as EffectMode;
+    parallaxRow.style.display = effectMode === "3d" ? "flex" : "none";
     if (effectMode === "3d") {
-      warnEl.textContent = "3D stereoscopic mode synthesizes N views from a depth-mapped image. Phase 2 — coming soon.";
+      warnEl.textContent = "3D mode: upload a single image. Depth = luminance (or alpha if semi-transparent).";
     } else {
       warnEl.textContent = "";
     }
@@ -196,21 +203,6 @@ dlTiffBtn.addEventListener("click", async () => {
   }
 });
 
-dlCmykBtn.addEventListener("click", async () => {
-  if (!interlaced) return;
-  dlCmykBtn.disabled = true;
-  dlCmykBtn.textContent = "Encoding…";
-  try {
-    const { downloadCmykTiff } = await import("./exportCmykTiff");
-    await downloadCmykTiff(interlaced, `lenticular-cmyk-${config.lpi}lpi-${Date.now()}.tiff`);
-  } catch (err) {
-    warnEl.textContent = `CMYK TIFF export failed: ${(err as Error).message}`;
-  } finally {
-    dlCmykBtn.disabled = false;
-    dlCmykBtn.textContent = "Download CMYK TIFF";
-  }
-});
-
 dlZipBtn.addEventListener("click", async () => {
   if (sources.length === 0) return;
   dlZipBtn.disabled = true;
@@ -227,24 +219,21 @@ dlZipBtn.addEventListener("click", async () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Tilt → view index → redraw (WebGPU path renders via rAF, Canvas 2D redraws
-// here on view index change only)
+// Tilt → renderer
 // ─────────────────────────────────────────────────────────────────────────────
 tilt.subscribe((t) => {
   renderer?.setTilt(t);
-
   const numViews = Math.max(2, sources.length);
   const idx = tiltToViewIndex(t, numViews);
   if (idx !== currentView) {
     currentView = idx;
-    if (!renderer?.isGPU) drawCurrentView2d();
+    if (!renderer) drawCurrentView2d();
   }
   tiltReadout.textContent = `Tilt: ${(t * 30).toFixed(0)}°`;
   viewReadout.textContent = `View: ${idx + 1} / ${sources.length || 1}`;
   modeReadout.textContent = `Mode: ${tilt.mode() === "gyro" ? "gyroscope" : tilt.mode() === "pointer" ? "pointer (drag or move mouse)" : "idle"}`;
 });
 
-// Pointer fallback on the canvas itself
 tilt.enablePointer(canvas);
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -254,58 +243,83 @@ async function handleFiles(files: File[]) {
   if (files.length === 0) return;
   try {
     const imgs = await decodeMany(files);
-    if (imgs.length < 2) {
-      warnEl.textContent = "Need at least 2 images. Showing a placeholder for the second view.";
-    }
-    const target = imgs[0];
-    sources = imgs.map((img) =>
-      img.width === target.width && img.height === target.height
-        ? img
-        : fitToCanvas(img, target.width, target.height),
-    );
-    config.numViews = Math.max(2, sources.length);
-    renderThumbs();
-    canvas.width = target.width;
-    canvas.height = target.height;
-    recomputeInterlaced();
-    currentView = 0;
-    drawCurrentView2d();
-    viewReadout.textContent = `View: 1 / ${sources.length}`;
-    dlPngBtn.disabled = false;
-    dlTiffBtn.disabled = false;
-    dlZipBtn.disabled = false;
-    warnEl.textContent = "";
+    // Cache for parallax resynthesis
+    (handleFiles as unknown as { _lastUploaded?: RGBAImage[] })._lastUploaded = imgs;
 
-    // Spin up the WebGPU barrier renderer (silently falls back to Canvas 2D).
-    if (renderer) {
-      await renderer.setSources(sources);
-      renderer.setLpi(config.lpi);
+    if (effectMode === "3d") {
+      await handleFiles3DResynth(imgs);
     } else {
-      const r = await startRenderer();
-      if (r) {
-        renderer = r;
-        renderer.setLpi(config.lpi);
-        gpuBadge.textContent = r.isGPU ? "GPU" : "CPU";
-        gpuBadge.className = `badge ${r.isGPU ? "on" : "off"}`;
+      if (imgs.length < 2) {
+        warnEl.textContent = "Need at least 2 images. Add another for multi-view.";
       }
+      const target = imgs[0];
+      sources = imgs.map((img) =>
+        img.width === target.width && img.height === target.height
+          ? img
+          : fitToCanvas(img, target.width, target.height),
+      );
+      config.numViews = Math.max(2, sources.length);
+      await finalizeUpload();
     }
   } catch (err) {
     warnEl.textContent = `Failed to load images: ${(err as Error).message}`;
   }
 }
 
-async function startRenderer(): Promise<Renderer | null> {
-  if (!isWebGPUAvailable()) return null;
-  try {
-    const r = await createBarrierRenderer(canvas, sources, {
-      lpi: config.lpi,
-      dpi: config.dpi,
-    });
-    if (r) return r;
-  } catch (err) {
-    console.warn(`[renderer] WebGPU init failed: ${(err as Error).message}`);
+async function handleFiles3DResynth(imgs: RGBAImage[]): Promise<void> {
+  const { synthesizeViews } = await import("./threeD/viewSynthesizer");
+  const parallax = parseFloat(parallaxEl.value) || 0.04;
+  const numSynth = 8;
+  const target = imgs[0];
+  const normalized = imgs.map((img) =>
+    img.width === target.width && img.height === target.height
+      ? img
+      : fitToCanvas(img, target.width, target.height),
+  );
+  warnEl.textContent = `Synthesizing ${numSynth} views (parallax=${parallax.toFixed(2)})…`;
+  const t0 = performance.now();
+  // First image is RGB, second (if any) is depth source
+  const depthSrc = normalized.length >= 2 ? normalized[1] : normalized[0];
+  sources = synthesizeViews(normalized[0], depthSrc, { numViews: numSynth, parallax });
+  const dt = performance.now() - t0;
+  console.log(`[3d] synthesized ${numSynth} views in ${dt.toFixed(1)} ms`);
+  config.numViews = sources.length;
+  await finalizeUpload();
+}
+
+async function finalizeUpload(): Promise<void> {
+  renderThumbs();
+  canvas.width = sources[0].width;
+  canvas.height = sources[0].height;
+  recomputeInterlaced();
+  currentView = 0;
+  drawCurrentView2d();
+  viewReadout.textContent = `View: 1 / ${sources.length}`;
+  dlPngBtn.disabled = false;
+  dlTiffBtn.disabled = false;
+  dlZipBtn.disabled = false;
+  if (effectMode !== "3d") warnEl.textContent = "";
+
+  // Spin up the WebGPU barrier renderer (silently falls back to Canvas 2D).
+  if (renderer) {
+    await renderer.setSources(sources);
+    renderer.setLpi(config.lpi);
+  } else {
+    try {
+      const r = await createBarrierRenderer(canvas, sources, {
+        lpi: config.lpi,
+        dpi: config.dpi,
+      });
+      if (r) {
+        renderer = r as typeof renderer;
+        renderer.setLpi(config.lpi);
+        gpuBadge.textContent = r.isWebGPU ? "GPU" : "CPU";
+        gpuBadge.className = `badge ${r.isWebGPU ? "on" : "off"}`;
+      }
+    } catch (err) {
+      console.warn(`[renderer] init failed: ${(err as Error).message}`);
+    }
   }
-  return null;
 }
 
 function renderThumbs() {

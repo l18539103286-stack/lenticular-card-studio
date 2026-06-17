@@ -3,7 +3,7 @@ import { interlace, fitToCanvas, toImageData } from "./interlacer";
 import { decodeMany } from "./uploader";
 import { createTiltSource, tiltToViewIndex } from "./tiltInput";
 import { downloadPng } from "./exportPng";
-import { createBarrierRenderer } from "./render/barrierRenderer";
+import { createBarrierRenderer, type BarrierRenderer } from "./render/barrierRenderer";
 import { isWebGPUAvailable } from "./render/webgpuDevice";
 import "./style.css";
 
@@ -16,7 +16,7 @@ let currentView = 0;
 const config: LenticularConfig = { ...DEFAULT_CONFIG };
 let effectMode: EffectMode = "flip";
 const tilt = createTiltSource({ maxTiltDeg: 30 });
-let renderer: ReturnType<typeof createBarrierRenderer> extends Promise<infer T> ? T : never = null as never;
+let renderer: BarrierRenderer | null = null;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Canvas
@@ -311,10 +311,10 @@ async function finalizeUpload(): Promise<void> {
         dpi: config.dpi,
       });
       if (r) {
-        renderer = r as typeof renderer;
+        renderer = r;
         renderer.setLpi(config.lpi);
-        gpuBadge.textContent = r.isWebGPU ? "GPU" : "CPU";
-        gpuBadge.className = `badge ${r.isWebGPU ? "on" : "off"}`;
+        gpuBadge.textContent = r.isGPU ? "GPU" : "CPU";
+        gpuBadge.className = `badge ${r.isGPU ? "on" : "off"}`;
       }
     } catch (err) {
       console.warn(`[renderer] init failed: ${(err as Error).message}`);
@@ -371,6 +371,20 @@ function drawCurrentView2d() {
 
 function clamp(n: number, lo: number, hi: number) {
   return Math.max(lo, Math.min(hi, n));
+}
+
+async function startRenderer(): Promise<BarrierRenderer | null> {
+  if (!isWebGPUAvailable()) return null;
+  try {
+    const r = await createBarrierRenderer(canvas, sources, {
+      lpi: config.lpi,
+      dpi: config.dpi,
+    });
+    return r;
+  } catch (err) {
+    console.warn(`[renderer] WebGPU init failed: ${(err as Error).message}`);
+    return null;
+  }
 }
 
 // Initial empty state

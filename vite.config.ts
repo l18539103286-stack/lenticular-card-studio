@@ -1,7 +1,12 @@
 import { defineConfig } from "vite";
 
+// Use relative base so the same build works under any subpath — including
+// GitHub Pages (`/lenticular-card-studio/`), Vercel, Netlify, and local
+// `vite preview` at `/`. Set VITE_BASE=/your-repo/ to override.
+const base = process.env.VITE_BASE ?? "./";
+
 export default defineConfig({
-  base: "./", // relative paths so it works on GitHub Pages under any path
+  base,
   server: {
     host: true,
     port: 5173,
@@ -13,8 +18,9 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
-          // Keep ZIP export in its own chunk — only loads when user clicks export
+          // Keep heavy exports in their own chunks — only load on demand
           jszip: ["jszip"],
+          utif: ["utif2"],
         },
       },
     },

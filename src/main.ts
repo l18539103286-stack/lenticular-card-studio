@@ -3,6 +3,8 @@ import { interlace, fitToCanvas, toImageData } from "./interlacer";
 import { decodeMany } from "./uploader";
 import { createTiltSource, tiltToViewIndex } from "./tiltInput";
 import { downloadPng } from "./exportPng";
+import { createBarrierRenderer } from "./render/barrierRenderer";
+import { isWebGPUAvailable } from "./render/webgpuDevice";
 import "./style.css";
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -15,22 +17,35 @@ const config: LenticularConfig = { ...DEFAULT_CONFIG };
 let effectMode: EffectMode = "flip";
 const tilt = createTiltSource({ maxTiltDeg: 30 });
 
+/** Lightweight renderer abstraction: WebGPU when available, otherwise a no-op
+ *  stub that lets the Canvas 2D path handle drawing inside the tilt callback. */
+interface Renderer {
+  setTilt(t: number): void;
+  setLpi(lpi: number): void;
+  setSources(sources: RGBAImage[]): Promise<void>;
+  dispose(): void;
+  readonly isGPU: boolean;
+}
+let renderer: Renderer | null = null;
+
 // ─────────────────────────────────────────────────────────────────────────────
 // Canvas (the main "live preview" surface)
 // ─────────────────────────────────────────────────────────────────────────────
 const canvas = document.createElement("canvas");
 canvas.id = "preview";
-const ctx = canvas.getContext("2d", { willReadFrequently: false })!;
+const ctx2d = canvas.getContext("2d", { willReadFrequently: false })!;
 
 // ─────────────────────────────────────────────────────────────────────────────
 // Build the UI
 // ─────────────────────────────────────────────────────────────────────────────
+const gpuAvailable = isWebGPUAvailable();
 const app = document.getElementById("app")!;
 app.innerHTML = `
   <header class="topbar">
     <div class="brand">
       <span class="logo">▥</span>
       <h1>Lenticular Card Studio</h1>
+      <span class="badge ${gpuAvailable ? "on" : "off"}" id="gpu-badge">${gpuAvailable ? "GPU" : "CPU"}</span>
     </div>
     <div class="modes">
       <button data-mode="flip" class="mode-btn active">Flip (2)</button>
@@ -85,13 +100,13 @@ app.innerHTML = `
   </main>
 
   <footer class="foot">
-    <span>Made with Web APIs · Canvas 2D + OffscreenCanvas · Open source</span>
+    <span>WebGPU ${gpuAvailable ? "enabled" : "unavailable"} · Canvas 2D fallback · Open source</span>
   </footer>
 `;
 document.getElementById("canvas-wrap")!.appendChild(canvas);
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Wire up
+// Wire up DOM
 // ─────────────────────────────────────────────────────────────────────────────
 const dropzone = document.getElementById("dropzone")!;
 const fileInput = document.getElementById("file") as HTMLInputElement;
@@ -106,6 +121,7 @@ const dlPngBtn = document.getElementById("dl-png") as HTMLButtonElement;
 const dlZipBtn = document.getElementById("dl-zip") as HTMLButtonElement;
 const enableGyroBtn = document.getElementById("enable-gyro") as HTMLButtonElement;
 const warnEl = document.getElementById("warn")!;
+const gpuBadge = document.getElementById("gpu-badge")!;
 
 dropzone.addEventListener("click", () => fileInput.click());
 dropzone.addEventListener("dragover", (e) => { e.preventDefault(); dropzone.classList.add("drag"); });
@@ -126,6 +142,7 @@ fileInput.addEventListener("change", () => {
     config.dpi = clamp(parseInt(dpiEl.value, 10) || 600, 150, 2400);
     config.horizontal = orientEl.value === "h";
     config.numViews = Math.max(2, sources.length || 2);
+    renderer?.setLpi(config.lpi);
     if (sources.length >= 2) recomputeInterlaced();
   }),
 );
@@ -178,17 +195,20 @@ dlZipBtn.addEventListener("click", async () => {
 });
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Tilt → view index → redraw
+// Tilt → view index → redraw (WebGPU path renders via rAF, Canvas 2D redraws
+// here on view index change only)
 // ─────────────────────────────────────────────────────────────────────────────
 tilt.subscribe((t) => {
+  renderer?.setTilt(t);
+
   const numViews = Math.max(2, sources.length);
   const idx = tiltToViewIndex(t, numViews);
   if (idx !== currentView) {
     currentView = idx;
-    drawCurrentView();
+    if (!renderer?.isGPU) drawCurrentView2d();
   }
   tiltReadout.textContent = `Tilt: ${(t * 30).toFixed(0)}°`;
-  viewReadout.textContent = `View: ${currentView + 1} / ${sources.length || 1}`;
+  viewReadout.textContent = `View: ${idx + 1} / ${sources.length || 1}`;
   modeReadout.textContent = `Mode: ${tilt.mode() === "gyro" ? "gyroscope" : tilt.mode() === "pointer" ? "pointer (drag or move mouse)" : "idle"}`;
 });
 
@@ -205,7 +225,6 @@ async function handleFiles(files: File[]) {
     if (imgs.length < 2) {
       warnEl.textContent = "Need at least 2 images. Showing a placeholder for the second view.";
     }
-    // Normalize all to the first image's size (centered, padded)
     const target = imgs[0];
     sources = imgs.map((img) =>
       img.width === target.width && img.height === target.height
@@ -217,21 +236,48 @@ async function handleFiles(files: File[]) {
     canvas.width = target.width;
     canvas.height = target.height;
     recomputeInterlaced();
-    currentView = 0; // reset view so we start from frame 0 after new upload
-    drawCurrentView();
+    currentView = 0;
+    drawCurrentView2d();
     viewReadout.textContent = `View: 1 / ${sources.length}`;
     dlPngBtn.disabled = false;
     dlZipBtn.disabled = false;
     warnEl.textContent = "";
+
+    // Spin up the WebGPU barrier renderer (silently falls back to Canvas 2D).
+    if (renderer) {
+      await renderer.setSources(sources);
+      renderer.setLpi(config.lpi);
+    } else {
+      const r = await startRenderer();
+      if (r) {
+        renderer = r;
+        renderer.setLpi(config.lpi);
+        gpuBadge.textContent = r.isGPU ? "GPU" : "CPU";
+        gpuBadge.className = `badge ${r.isGPU ? "on" : "off"}`;
+      }
+    }
   } catch (err) {
     warnEl.textContent = `Failed to load images: ${(err as Error).message}`;
   }
 }
 
+async function startRenderer(): Promise<Renderer | null> {
+  if (!isWebGPUAvailable()) return null;
+  try {
+    const r = await createBarrierRenderer(canvas, sources, {
+      lpi: config.lpi,
+      dpi: config.dpi,
+    });
+    if (r) return r;
+  } catch (err) {
+    console.warn(`[renderer] WebGPU init failed: ${(err as Error).message}`);
+  }
+  return null;
+}
+
 function renderThumbs() {
   thumbs.innerHTML = "";
   sources.forEach((img, i) => {
-    // Build a source canvas at native size, then drawImage scaled to 64×64
     const src = document.createElement("canvas");
     src.width = img.width;
     src.height = img.height;
@@ -261,23 +307,19 @@ function recomputeInterlaced() {
   console.log(`[interlace] ${canvas.width}×${canvas.height}, ${sources.length} views → ${dt.toFixed(1)} ms`);
 }
 
-function drawCurrentView() {
-  if (!interlaced) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
+function drawCurrentView2d() {
+  if (!interlaced || sources.length === 0) {
+    ctx2d.clearRect(0, 0, canvas.width, canvas.height);
     return;
   }
-  // Live preview = the current source view, NOT the interlaced sheet.
-  // The interlaced sheet is what you print; what you see when you tilt a real
-  // lenticular card is the underlying source views appearing one at a time.
   const viewIdx = Math.min(currentView, sources.length - 1);
   const src = sources[viewIdx];
-  // Paint src scaled to canvas size
   const tmp = document.createElement("canvas");
   tmp.width = src.width;
   tmp.height = src.height;
   tmp.getContext("2d")!.putImageData(toImageData(src), 0, 0);
-  ctx.clearRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(tmp, 0, 0, canvas.width, canvas.height);
+  ctx2d.clearRect(0, 0, canvas.width, canvas.height);
+  ctx2d.drawImage(tmp, 0, 0, canvas.width, canvas.height);
 }
 
 function clamp(n: number, lo: number, hi: number) {
@@ -285,4 +327,4 @@ function clamp(n: number, lo: number, hi: number) {
 }
 
 // Initial empty state
-drawCurrentView();
+drawCurrentView2d();

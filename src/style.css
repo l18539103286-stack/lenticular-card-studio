@@ -223,10 +223,34 @@ html, body {
 .tilt-info {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   font-size: 12px;
   color: var(--fg-mute);
   font-family: ui-monospace, "SF Mono", Menlo, monospace;
   margin-bottom: 12px;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.gpu-badge {
+  padding: 2px 8px;
+  border-radius: 10px;
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  background: var(--bg-elev-2);
+  color: var(--fg-mute);
+}
+
+.gpu-badge.on {
+  background: rgba(52, 211, 153, 0.15);
+  color: var(--ok);
+}
+
+.gpu-badge.off {
+  background: rgba(251, 191, 36, 0.15);
+  color: var(--warn);
 }
 
 .actions { display: flex; gap: 10px; flex-wrap: wrap; }

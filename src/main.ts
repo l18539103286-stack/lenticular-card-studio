@@ -196,6 +196,21 @@ dlTiffBtn.addEventListener("click", async () => {
   }
 });
 
+dlCmykBtn.addEventListener("click", async () => {
+  if (!interlaced) return;
+  dlCmykBtn.disabled = true;
+  dlCmykBtn.textContent = "Encoding…";
+  try {
+    const { downloadCmykTiff } = await import("./exportCmykTiff");
+    await downloadCmykTiff(interlaced, `lenticular-cmyk-${config.lpi}lpi-${Date.now()}.tiff`);
+  } catch (err) {
+    warnEl.textContent = `CMYK TIFF export failed: ${(err as Error).message}`;
+  } finally {
+    dlCmykBtn.disabled = false;
+    dlCmykBtn.textContent = "Download CMYK TIFF";
+  }
+});
+
 dlZipBtn.addEventListener("click", async () => {
   if (sources.length === 0) return;
   dlZipBtn.disabled = true;
